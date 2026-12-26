@@ -3,6 +3,9 @@ export interface Env {
   SNIPPETS: KVNamespace;
   PAGE_TITLE?: string;
   WELCOME_MESSAGE?: string;
+  // Cloudflare Turnstile captcha on the create form. Both empty = off.
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
 }
 
 export interface Snippet {
@@ -133,6 +136,22 @@ function isValidSlug(slug: string) {
   return /^[a-zA-Z0-9_-]{3,32}$/.test(slug);
 }
 
+async function passedCaptcha(env: Env, token: string, ip: string | null): Promise<boolean> {
+  if (!env.TURNSTILE_SITE_KEY && !env.TURNSTILE_SECRET_KEY) return true; // not configured
+  if (!token || token.length > 2048) return false;
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ secret: env.TURNSTILE_SECRET_KEY, response: token, remoteip: ip }),
+    });
+    const result = (await response.json()) as { success?: boolean };
+    return Boolean(result.success);
+  } catch {
+    return false;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -159,6 +178,8 @@ export default {
               <input class="slider" id="views" type="range" name="views" min="1" max="30" value="7" oninput="document.getElementById('viewsValue').textContent = this.value" />
             </div>
           </div>
+          ${env.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${env.TURNSTILE_SITE_KEY}" data-theme="light" style="margin-top:1rem;"></div>
+          <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : ''}
           <div class="form-btn-row">
             <button class="copy-btn" type="submit">Create Snippet</button>
           </div>
@@ -168,6 +189,9 @@ export default {
     if (request.method === 'POST' && path === 'new') {
       // Handle snippet creation
       const form = await request.formData();
+      if (!(await passedCaptcha(env, (form.get('cf-turnstile-response') || '').toString(), request.headers.get('CF-Connecting-IP')))) {
+        return renderHTML(env, `<div class="error">We could not confirm you are a person. Go back, wait for the check to finish and try again.</div>`, { title: 'Error' });
+      }
       const slug = (form.get('slug') || '').toString().trim();
       const value = (form.get('value') || '').toString();
       let days = parseInt((form.get('days') || '7').toString(), 10);
